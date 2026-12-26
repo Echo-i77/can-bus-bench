@@ -1,4 +1,6 @@
 mod control;
+#[cfg(unix)]
+mod local;
 mod profile;
 mod session;
 mod simulation;
@@ -96,6 +98,8 @@ impl BusState {
 }
 
 pub(super) struct GuiApp {
+    #[cfg(unix)]
+    local: Option<local::Endpoint>,
     ports: Vec<String>,
     port: String,
     link: Option<SerialLink>,
@@ -130,12 +134,27 @@ impl GuiApp {
     pub(super) fn new(cc: &eframe::CreationContext<'_>, setup: bool, sim: bool) -> Self {
         theme::install(&cc.egui_ctx);
 
-        Self::with_ports(list_ports(), setup, sim)
+        let app = Self::with_ports(list_ports(), setup, sim);
+        #[cfg(unix)]
+        if std::env::args().any(|arg| arg == "--local-control") {
+            let mut app = app;
+            match local::Endpoint::bind(cc.egui_ctx.clone()) {
+                Ok(endpoint) => {
+                    app.log(format!("Local control: {}", endpoint.path.display()));
+                    app.local = Some(endpoint);
+                }
+                Err(e) => app.log(format!("Local control unavailable: {e}")),
+            }
+            return app;
+        }
+        app
     }
 
     fn with_ports(ports: Vec<String>, setup: bool, sim: bool) -> Self {
         let port = preferred_port(&ports);
         let mut app = Self {
+            #[cfg(unix)]
+            local: None,
             ports,
             port,
             link: None,

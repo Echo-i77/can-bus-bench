@@ -63,72 +63,69 @@ impl GuiApp {
     }
 
     pub(super) fn load_profile(&mut self) {
-        let name = safe_name(&self.profile_name);
-        let path = PathBuf::from("profiles").join(format!("{name}.json"));
-        let result = std::fs::read_to_string(&path)
-            .map_err(|error| error.to_string())
-            .and_then(|text| {
-                serde_json::from_str::<Profile>(&text).map_err(|error| error.to_string())
-            });
-        match result {
-            Ok(profile) => match profile.to_buses() {
-                Ok(loaded) => {
-                    self.cancel_config("profile loaded");
-                    if self.link.is_some() {
-                        self.send("STOP");
-                    }
-                    for state in &mut self.buses {
-                        state.motors.clear();
-                        state.selected = None;
-                        state.running = false;
-                        state.latest = None;
-                        state.history.clear();
-                        state.config_dirty = true;
-                        state.confirmed_version = None;
-                    }
-                    let mut enabled = BusMask::NONE;
-                    let mut total = 0;
-                    for bus in loaded {
-                        let state = self.state_mut(bus.bus);
-                        total += bus.motors.len();
-                        state.selected = (!bus.motors.is_empty()).then_some(0);
-                        state.motors = bus.motors;
-                        state.closed_loop = bus.closed_loop;
-                        state.target_all = bus.target_all;
-                        state.open_all = bus.open_all;
-                        state.running = false;
-                        state.latest = None;
-                        state.history.clear();
-                        state.history.resize(state.motors.len());
-                        state.config_dirty = true;
-                        state.confirmed_motors.clear();
-                        if bus.enabled {
-                            enabled.set(bus.bus, true);
-                        }
-                    }
-                    if self.protocol_version < 2 || enabled == BusMask::NONE {
-                        enabled = BusMask::only(Bus::Can1);
-                    }
-                    self.enabled = enabled;
-                    self.send_bus_mask();
-                    self.view_bus = self.enabled.iter().next().unwrap_or(Bus::Can1);
-                    self.setup_bus = self.view_bus;
-                    self.log(format!("loaded {} ({} motor(s))", path.display(), total));
-                }
-                Err(error) => self.diagnostics.log(
-                    Level::Error,
-                    Source::Config,
-                    None,
-                    format!("load failed: {error}"),
-                ),
-            },
-            Err(error) => self.diagnostics.log(
+        if let Err(error) = self.try_load_profile(&safe_name(&self.profile_name)) {
+            self.diagnostics.log(
                 Level::Error,
                 Source::Config,
                 None,
                 format!("load failed: {error}"),
-            ),
+            );
         }
+    }
+
+    pub(super) fn try_load_profile(&mut self, name: &str) -> Result<(), String> {
+        if name.is_empty() || name != safe_name(name) {
+            return Err("invalid profile name".into());
+        }
+        let path = PathBuf::from("profiles").join(format!("{name}.json"));
+        let loaded = std::fs::read_to_string(&path)
+            .map_err(|error| error.to_string())
+            .and_then(|text| {
+                serde_json::from_str::<Profile>(&text).map_err(|error| error.to_string())
+            })?
+            .to_buses()?;
+        self.cancel_config("profile loaded");
+        if self.link.is_some() {
+            self.send("STOP");
+        }
+        for state in &mut self.buses {
+            state.motors.clear();
+            state.selected = None;
+            state.running = false;
+            state.latest = None;
+            state.history.clear();
+            state.config_dirty = true;
+            state.confirmed_version = None;
+        }
+        let mut enabled = BusMask::NONE;
+        let mut total = 0;
+        for bus in loaded {
+            let state = self.state_mut(bus.bus);
+            total += bus.motors.len();
+            state.selected = (!bus.motors.is_empty()).then_some(0);
+            state.motors = bus.motors;
+            state.closed_loop = bus.closed_loop;
+            state.target_all = bus.target_all;
+            state.open_all = bus.open_all;
+            state.running = false;
+            state.latest = None;
+            state.history.clear();
+            state.history.resize(state.motors.len());
+            state.config_dirty = true;
+            state.confirmed_motors.clear();
+            if bus.enabled {
+                enabled.set(bus.bus, true);
+            }
+        }
+        if self.protocol_version < 2 || enabled == BusMask::NONE {
+            enabled = BusMask::only(Bus::Can1);
+        }
+        self.enabled = enabled;
+        self.send_bus_mask();
+        self.view_bus = self.enabled.iter().next().unwrap_or(Bus::Can1);
+        self.setup_bus = self.view_bus;
+        self.log(format!("loaded {} ({} motor(s))", path.display(), total));
+        Ok(())
     }
 }
 fn safe_name(name: &str) -> String {

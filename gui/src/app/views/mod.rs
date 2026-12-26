@@ -19,6 +19,8 @@ impl eframe::App for GuiApp {
         let ctx = ui.ctx().clone();
         self.simulate();
         self.poll_serial();
+        #[cfg(unix)]
+        self.poll_local();
         if self.link.is_some() {
             let buses = if self.arm_mode {
                 BusMask::only(Bus::Can2)

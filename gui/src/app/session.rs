@@ -57,8 +57,11 @@ impl GuiApp {
                 // A previous session may have left the board running; STOP first, then replace
                 // the motor list and select the buses this window uses.
                 self.send("STOP");
-                self.send_bus_mask();
-                self.request_config(false);
+                // A local client stages a profile separately before applying it.
+                if !(cfg!(unix) && std::env::args().any(|arg| arg == "--local-control")) {
+                    self.send_bus_mask();
+                    self.request_config(false);
+                }
             }
             Err(error) => {
                 self.status = "open failed".into();
