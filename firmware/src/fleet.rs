@@ -1,5 +1,6 @@
 //! The three per-bus applications. CAN1 keeps 64 slots; the FD buses use 32 each.
 
+use can_bus_core::app::EnableFailure;
 use can_bus_core::{
     App, Bus, BusMask, ConfigError, FrameQueue, SlotConfig, SlotSettings, StartError,
 };
@@ -63,6 +64,27 @@ impl Sessions {
 
     pub fn receive(&mut self, bus: Bus, frame: &can_frame::Frame, now_us: u64) -> bool {
         self.app(bus).receive(frame, now_us)
+    }
+
+    /// Evaluate every bus after RX and before any bus can emit a setpoint.
+    pub fn prepare(&mut self, now_us: u64) -> Result<bool, (Bus, EnableFailure)> {
+        let enabled = self.enabled;
+        let mut ready = true;
+        for bus in enabled.iter() {
+            match self.app(bus).bench_ready(now_us) {
+                Ok(value) => ready &= value,
+                Err(error) => {
+                    self.stop_all(now_us);
+                    return Err((bus, error));
+                }
+            }
+        }
+        if ready {
+            for bus in enabled.iter() {
+                self.app(bus).release_bench(now_us);
+            }
+        }
+        Ok(ready)
     }
 
     pub fn step(&mut self, bus: Bus, now_us: u64, dt_us: u32, queue: &mut FrameQueue) {
@@ -185,7 +207,15 @@ impl AppRef {
     }
 
     pub fn start(&mut self, now_us: u64) -> Result<(), StartError> {
-        with_app!(self, |app| { app.start(now_us) })
+        with_app!(self, |app| { app.start_bench(now_us) })
+    }
+
+    fn bench_ready(&self, now_us: u64) -> Result<bool, EnableFailure> {
+        with_app!(self, |app| { app.bench_ready(now_us) })
+    }
+
+    fn release_bench(&mut self, now_us: u64) {
+        with_app!(self, |app| { app.release_bench(now_us) });
     }
 
     pub fn stop(&mut self, now_us: u64) {

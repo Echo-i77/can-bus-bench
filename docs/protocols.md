@@ -62,8 +62,22 @@ overtemperature, 0xC winding overtemperature, 0xD communication loss and 0xE ove
 See the [DM-J4310-2EC manual](https://docs.openarm.dev/assets/files/dm4310-5d089e0b013d8e2fc203c5b670008a66.pdf#page=4).
 The experimental one-to-four layout does not provide these codes.
 
-The firmware sends clear-faults then enable on START, and disable on STOP. A motor powers on
-disabled.
+On the general bench, START begins an enable check for standard DAMIAO slots. The START reply
+and running flag mean the session is active, including this check. Neither confirms torque
+output. The bench does not automatically clear faults on these slots. Resolve latched faults
+before restarting. STOP cancels startup and sends disable frames.
+
+- All enabled buses withhold setpoints until each monitored motor returns fresh state 1 after
+  START. The bench sends zero commands where safe (MIT uses zero gains and torque) and omits
+  position and force-position setpoints while waiting.
+- Each bus schedules at most one enable every 5 ms in round-robin order. It replaces that
+  slot's normal command for the tick. Confirmed slots receive no further enables.
+  A successful TX enqueue alone does not count as confirmation.
+- Missing confirmation within 1 s, a fault or unknown state, or a confirmed motor reporting
+  disabled or losing feedback for over 20 ms stops all enabled buses. A USB notice identifies
+  the bus and motor ID. The communication watchdog can stop a silent bus earlier.
+  A new START is required. The experimental one-to-four mode has no enable acknowledgement.
+- The dedicated arm firmware keeps its own clear-faults and enable schedule.
 
 The nine-joint arm computes all nine MIT commands at 1 kHz. Each millisecond it schedules
 five commands at the start and four at 400 µs, with a retry at 700 µs if needed. Startup adds

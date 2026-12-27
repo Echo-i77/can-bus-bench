@@ -17,6 +17,8 @@ pub const MAX_MOTORS: usize = 64;
 const MAX_GROUPS: usize = 8;
 pub const MAX_FRAMES: usize = MAX_MOTORS + MAX_GROUPS;
 pub const FEEDBACK_TIMEOUT_MS: u64 = 20;
+const ENABLE_SPACING_US: u64 = 5_000;
+const ENABLE_WINDOW_US: u64 = 1_000_000;
 pub const COMMAND_TIMEOUT_MS: u64 = 3_000;
 pub const START_FRESH_MS: u64 = 200;
 pub const TARGET_SLEW_RPM_S: f32 = 2_000.0;
@@ -94,6 +96,10 @@ pub struct Slot {
 }
 
 impl Slot {
+    fn needs_enable_ack(&self) -> bool {
+        matches!(self.driver, Driver::Dm(_)) && self.config.mode != ControlMode::DmMultiCurrent
+    }
+
     pub fn feedback(&self, now_us: u64) -> Option<Feedback> {
         self.driver.feedback(now_us)
     }
@@ -117,6 +123,24 @@ impl Slot {
     }
 }
 
+/// Bench-only gate. The fixed arm has its own startup scheduler.
+#[derive(Default)]
+struct BenchGate {
+    started: u64,
+    confirmed: u64,
+    next_slot: usize,
+    next_us: u64,
+    failure: Option<EnableFailure>,
+    waiting: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EnableFailure {
+    pub id: u16,
+    pub reason: &'static str,
+    pub state: Option<u8>,
+}
+
 pub struct App<const SLOTS: usize = MAX_MOTORS> {
     slots: [Option<Slot>; SLOTS],
     count: usize,
@@ -131,6 +155,7 @@ pub struct App<const SLOTS: usize = MAX_MOTORS> {
     last_any_fresh_us: u64,
     last_idle_zero_us: u64,
     zero_until_us: u64,
+    bench: Option<BenchGate>,
     enable_deadline_us: u64,
     last_enable_us: u64,
     disable_deadline_us: u64,
@@ -158,6 +183,7 @@ impl<const SLOTS: usize> App<SLOTS> {
             last_any_fresh_us: 0,
             last_idle_zero_us: 0,
             zero_until_us: now_us + Duration::from_millis(BOOT_ZERO_MS).as_micros(),
+            bench: None,
             enable_deadline_us: 0,
             last_enable_us: 0,
             disable_deadline_us: 0,
@@ -438,7 +464,7 @@ impl<const SLOTS: usize> App<SLOTS> {
     pub fn start(&mut self, now_us: u64) -> Result<(), StartError> {
         self.start_check(now_us)?;
         self.running = true;
-        self.enable_deadline_us = now_us + 1_000_000;
+        self.enable_deadline_us = now_us + ENABLE_WINDOW_US;
         self.last_enable_us = 0;
         self.disable_deadline_us = 0;
         self.zero_until_us = now_us;
@@ -467,8 +493,104 @@ impl<const SLOTS: usize> App<SLOTS> {
         Ok(())
     }
 
+    /// The bench releases all buses together, only after post-START acknowledgements.
+    pub fn start_bench(&mut self, now_us: u64) -> Result<(), StartError> {
+        const { assert!(SLOTS <= u64::BITS as usize) };
+        self.start(now_us)?;
+        self.bench = Some(BenchGate {
+            started: now_us,
+            waiting: true,
+            ..BenchGate::default()
+        });
+        Ok(())
+    }
+
+    pub fn bench_ready(&self, now_us: u64) -> Result<bool, EnableFailure> {
+        let Some(gate) = &self.bench else {
+            return Ok(true);
+        };
+        if let Some(error) = gate.failure {
+            return Err(error);
+        }
+        let mut ready = true;
+        for (index, slot) in self.slots[..self.count].iter().flatten().enumerate() {
+            if !slot.needs_enable_ack() {
+                continue;
+            }
+            let state = slot.feedback(now_us).map(|f| f.state);
+            let confirmed = gate.confirmed & (1 << index) != 0;
+            let reason = match state {
+                Some(1) if confirmed => continue,
+                Some(2..) => "fault or unknown state",
+                None if confirmed || now_us.saturating_sub(self.last_any_fresh_us) > 100_000 => {
+                    "feedback timeout"
+                }
+                Some(0) if confirmed => "unexpected disable",
+                _ if now_us >= self.enable_deadline_us => "enable timeout",
+                _ => {
+                    ready = false;
+                    continue;
+                }
+            };
+            return Err(EnableFailure {
+                id: slot.config.can_id,
+                reason,
+                state,
+            });
+        }
+        Ok(ready)
+    }
+
+    pub fn release_bench(&mut self, now_us: u64) {
+        if !self.bench.as_ref().is_some_and(|gate| gate.waiting)
+            || self.bench_ready(now_us) != Ok(true)
+        {
+            return;
+        }
+        self.bench.as_mut().expect("bench startup").waiting = false;
+        // Other protocols retain their original startup window after the barrier.
+        self.enable_deadline_us = now_us + ENABLE_WINDOW_US;
+        for slot in self.slots[..self.count].iter_mut().flatten() {
+            if let Some(feedback) = slot.feedback(now_us) {
+                slot.ramp_rad = feedback.position_rad;
+                slot.commanded_rpm = rad_s_to_rpm(feedback.velocity_rad_s);
+            }
+        }
+    }
+
+    fn wait_for_enable(&mut self, now_us: u64, queue: &mut FrameQueue) -> usize {
+        let gate = self.bench.as_mut().expect("bench startup");
+        let mut skip = None;
+        if now_us >= gate.next_us {
+            for offset in 0..self.count {
+                let index = (gate.next_slot + offset) % self.count;
+                let Some(slot) = &self.slots[index] else {
+                    continue;
+                };
+                if !slot.needs_enable_ack() || gate.confirmed & (1 << index) != 0 {
+                    continue;
+                }
+                // Do not re-enable an already enabled motor on a cached pre-start reply.
+                if slot.feedback(now_us).is_some_and(|f| f.state != 0) {
+                    continue;
+                }
+                if let Some(frame) = slot.driver.enable() {
+                    queue.push(frame);
+                    skip = Some(index);
+                    gate.next_slot = (index + 1) % self.count;
+                    gate.next_us = now_us + ENABLE_SPACING_US;
+                    break;
+                }
+            }
+        }
+        // Replace this slot's normal command, avoiding two consecutive frames with its ID.
+        Self::send_zeros(&self.slots[..self.count], queue, skip);
+        usize::from(skip.is_some())
+    }
+
     pub fn stop(&mut self, now_us: u64) {
         self.running = false;
+        self.bench = None;
         self.enable_deadline_us = 0;
         // CFG CLEAR can replace the slots before the next CAN tick.
         if !self.stopping(now_us) && self.count != 0 {
@@ -479,7 +601,7 @@ impl<const SLOTS: usize> App<SLOTS> {
                 }
             }
             self.stop_zeros.clear();
-            Self::send_zeros(&self.slots[..self.count], &mut self.stop_zeros);
+            Self::send_zeros(&self.slots[..self.count], &mut self.stop_zeros, None);
             self.disable_deadline_us = now_us + 500_000;
             self.last_disable_us = 0;
         }
@@ -510,12 +632,45 @@ impl<const SLOTS: usize> App<SLOTS> {
     /// Called once per received frame, before `step`. Returns whether any slot claimed it.
     pub fn receive(&mut self, frame: &Frame, now_us: u64) -> bool {
         let mut claimed = false;
-        for slot in &mut self.slots[..self.count] {
+        for (index, slot) in self.slots[..self.count].iter_mut().enumerate() {
             let Some(slot) = slot else {
                 continue;
             };
             if slot.driver.receive(frame, now_us) {
                 slot.last_rx_plus_one = NonZeroU64::new(now_us.saturating_add(1));
+                // Latch transitions even if another reply in this RX batch overwrites the state.
+                if let Some(gate) = &mut self.bench
+                    && now_us > gate.started
+                    && slot.needs_enable_ack()
+                    && let Some(feedback) = slot.feedback(now_us)
+                {
+                    let bit = 1_u64 << index;
+                    match feedback.state {
+                        1 if gate.waiting
+                            && now_us >= self.enable_deadline_us
+                            && gate.confirmed & bit == 0 =>
+                        {
+                            gate.failure.get_or_insert(EnableFailure {
+                                id: slot.config.can_id,
+                                reason: "enable timeout",
+                                state: Some(1),
+                            });
+                        }
+                        1 => gate.confirmed |= bit,
+                        0 if gate.confirmed & bit == 0 => {}
+                        state => {
+                            gate.failure.get_or_insert(EnableFailure {
+                                id: slot.config.can_id,
+                                reason: if state == 0 {
+                                    "unexpected disable"
+                                } else {
+                                    "fault or unknown state"
+                                },
+                                state: Some(state),
+                            });
+                        }
+                    }
+                }
                 slot.stats.receive();
                 claimed = true;
             }
@@ -551,6 +706,14 @@ impl<const SLOTS: usize> App<SLOTS> {
             self.stop(now_us);
         }
 
+        // Also fail closed when a caller steps a single bus without the fleet barrier.
+        if self.bench.is_some() && self.bench_ready(now_us).is_err() {
+            self.stop(now_us);
+        }
+        if self.bench.as_ref().is_some_and(|gate| gate.waiting) {
+            return self.wait_for_enable(now_us, queue);
+        }
+
         // A start or stop frame can be dropped by the CAN queue, which holds only eight frames.
         // Repeat the enable for a second and the disable for half a second, spaced so the queue
         // drains between attempts.
@@ -558,6 +721,9 @@ impl<const SLOTS: usize> App<SLOTS> {
         {
             self.last_enable_us = now_us;
             for slot in self.slots[..self.count].iter_mut().flatten() {
+                if self.bench.is_some() && slot.needs_enable_ack() {
+                    continue;
+                }
                 if let Some(frame) = slot.driver.clear_error() {
                     queue.push(frame);
                 }
@@ -587,7 +753,7 @@ impl<const SLOTS: usize> App<SLOTS> {
                         queue.push(*frame);
                     }
                 } else {
-                    Self::send_zeros(&self.slots[..self.count], queue);
+                    Self::send_zeros(&self.slots[..self.count], queue, None);
                 }
             }
             return special;
@@ -641,9 +807,16 @@ impl<const SLOTS: usize> App<SLOTS> {
         special
     }
 
-    fn send_zeros<const N: usize>(slots: &[Option<Slot>], queue: &mut FrameBuffer<N>) {
+    fn send_zeros<const N: usize>(
+        slots: &[Option<Slot>],
+        queue: &mut FrameBuffer<N>,
+        skip: Option<usize>,
+    ) {
         let mut groups = [SharedGroup::new(); MAX_GROUPS];
-        for slot in slots.iter().flatten() {
+        for (index, slot) in slots.iter().flatten().enumerate() {
+            if Some(index) == skip {
+                continue;
+            }
             let command = match slot.config.output_kind {
                 OutputKind::Current => Command::Current(0.0),
                 OutputKind::Voltage => Command::Voltage(0.0),

@@ -1,6 +1,6 @@
 use crate::app::GuiApp;
 use crate::theme;
-use can_bus_core::Bus;
+use can_bus_core::{Bus, ControlMode, Family, protocol::dm};
 use eframe::egui::{self, RichText};
 
 impl GuiApp {
@@ -13,13 +13,13 @@ impl GuiApp {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     egui::Grid::new("motor_table")
-                        .num_columns(11)
+                        .num_columns(13)
                         .striped(true)
                         .spacing([4.0, 3.0])
                         .show(ui, |ui| {
                             for heading in [
-                                "Bus", "#", "Model", "Target", "Actual", "Error", "I", "C", "Age",
-                                "Loss", "Acc",
+                                "Bus", "#", "ID", "Model", "State", "Target", "Actual", "Error",
+                                "I", "C", "Age", "Loss", "Acc",
                             ] {
                                 ui.label(
                                     RichText::new(heading)
@@ -43,7 +43,34 @@ impl GuiApp {
                                     };
                                     ui.label(text(bus.key().to_string()));
                                     ui.label(text(format!("{}", index + 1)));
+                                    ui.label(text(entry.can_id.to_string()));
                                     ui.label(text(entry.model.info().key.to_string()));
+                                    let status = if entry.model.info().family != Family::Dm
+                                        || entry.mode == ControlMode::DmMultiCurrent
+                                        || state.confirmed_version != Some(sample.config_version)
+                                        || state.config_dirty
+                                        || state
+                                            .last_sample
+                                            .is_none_or(|at| at.elapsed().as_millis() > 100)
+                                        || index >= sample.motors.len()
+                                        || u64::from(motor.age)
+                                            >= can_bus_core::app::FEEDBACK_TIMEOUT_MS
+                                    {
+                                        "--"
+                                    } else {
+                                        match motor.state {
+                                            0 => "Disabled",
+                                            1 => "Enabled",
+                                            code => dm::fault_name(code).unwrap_or("Unknown"),
+                                        }
+                                    };
+                                    ui.label(text(status.into()).color(
+                                        if status == "--" || status == "Enabled" {
+                                            palette.secondary_text
+                                        } else {
+                                            palette.warning
+                                        },
+                                    ));
                                     ui.label(text(format!("{:.1}", motor.target)));
                                     ui.label(text(format!("{:.1}", motor.actual)));
                                     let error = motor.target - motor.actual;

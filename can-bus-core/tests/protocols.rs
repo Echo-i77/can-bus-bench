@@ -333,6 +333,138 @@ fn dm_reply(master_id: u16) -> Frame {
     Frame::from_array(master_id, [0x11, 0x7F, 0xFF, 0x80, 0x08, 0x00, 30, 30])
 }
 
+fn bench_reply(id: u8, state: u8) -> Frame {
+    Frame::from_array(id.into(), [state << 4 | id, 0x80, 0, 0x80, 8, 0, 26, 26])
+}
+
+fn bench_mit(ids: &[u8]) -> App<64> {
+    let mut app = App::new(0, Bus::Can1);
+    for &id in ids {
+        let mut config = SlotConfig::new(Model::Dm4340P, ControlMode::Mit, id.into());
+        config.master_id = id.into();
+        config.mit_kp = 12.0;
+        config.mit_kd = 1.0;
+        app.add_motor(config, 0).unwrap();
+        app.receive(&bench_reply(id, 0), 1_000);
+    }
+    app.set_loop(false, 5.0);
+    app.start_bench(2_000).unwrap();
+    app
+}
+
+const ENABLE: [u8; 8] = [255, 255, 255, 255, 255, 255, 255, 0xFC];
+const DISABLE: [u8; 8] = [255, 255, 255, 255, 255, 255, 255, 0xFD];
+
+#[test]
+fn bench_staggers_enable_and_gates_nonzero_torque_and_gains() {
+    let mut app = bench_mit(&[4, 5, 6]);
+    let mut queue = FrameQueue::new();
+    for tick in 0..=10 {
+        let now = 2_000 + tick * 1_000;
+        assert_eq!(app.bench_ready(now), Ok(false));
+        app.step(now, 1_000, &mut queue);
+        assert_eq!(queue.as_slice().len(), 3);
+        for id in 4_u8..=6 {
+            let mut frames = queue.as_slice().iter().filter(|f| f.id() == u16::from(id));
+            let data = frames.next().unwrap().data();
+            assert!(frames.next().is_none());
+            if tick == u64::from(id - 4) * 5 {
+                assert_eq!(data, ENABLE);
+                app.receive(&bench_reply(id, 1), now + 500);
+            } else {
+                assert_eq!(data, [0x80, 0, 0x80, 0, 0, 0, 8, 0]);
+            }
+        }
+    }
+    assert_eq!(app.bench_ready(13_000), Ok(true));
+    app.release_bench(13_000);
+    for now in [13_000, 50_000, 100_000] {
+        for id in 4..=6 {
+            app.receive(&bench_reply(id, 1), now);
+        }
+        app.step(now, 1_000, &mut queue);
+        assert_eq!(queue.as_slice().len(), 3);
+        for frame in queue.as_slice() {
+            // Kd = 1 encodes as 0x333 and 5 Nm as 0x96D on the +/-28 Nm scale.
+            assert_eq!(&frame.data()[5..], &[0x33, 0x39, 0x6D]);
+        }
+    }
+}
+
+#[test]
+fn bench_retries_unconfirmed_slots_and_stop_preempts_startup() {
+    let mut app = bench_mit(&[4, 5]);
+    let mut queue = FrameQueue::new();
+    app.step(2_000, 1000, &mut queue);
+    app.note_tx(false);
+    app.receive(&bench_reply(5, 1), 3_000);
+    app.step(7_000, 1000, &mut queue);
+    assert_eq!(queue.as_slice()[0].id(), 4);
+    assert_eq!(queue.as_slice()[0].data(), ENABLE);
+    app.stop(8_000);
+    app.step(8_000, 1000, &mut queue);
+    assert_eq!(queue.as_slice()[0].data(), DISABLE);
+    assert!(!queue.as_slice().iter().any(|frame| frame.data() == ENABLE));
+}
+
+#[test]
+fn bench_requires_new_feedback_and_latches_transient_faults() {
+    let mut app = bench_mit(&[4]);
+    app.receive(&bench_reply(4, 1), 2_000);
+    assert_eq!(app.bench_ready(2_000), Ok(false));
+    app.receive(&bench_reply(4, 0xA), 3_000);
+    app.receive(&bench_reply(4, 1), 3_500);
+    assert_eq!(app.bench_ready(4_000).unwrap_err().state, Some(0xA));
+    let mut queue = FrameQueue::new();
+    app.step(4_000, 1000, &mut queue);
+    assert_eq!(queue.as_slice()[0].data(), DISABLE);
+    assert!(!app.running);
+}
+
+#[test]
+fn bench_cannot_release_on_cached_or_late_ack() {
+    let mut app = bench_mit(&[4]);
+    let mut queue = FrameQueue::new();
+    app.receive(&bench_reply(4, 1), 1_999);
+    app.release_bench(2_000);
+    app.step(2_000, 1_000, &mut queue);
+    assert_eq!(queue.as_slice().len(), 1);
+    assert_eq!(queue.as_slice()[0].data(), [128, 0, 128, 0, 0, 0, 8, 0]);
+    app.receive(&bench_reply(4, 1), 1_002_000);
+    assert_eq!(
+        app.bench_ready(1_002_000).unwrap_err().reason,
+        "enable timeout"
+    );
+}
+
+#[test]
+fn bench_reports_a_silent_bus_before_the_watchdog_stops_it() {
+    let app = bench_mit(&[4]);
+    assert_eq!(app.bench_ready(102_000), Ok(false));
+    let failure = app.bench_ready(102_001).unwrap_err();
+    assert_eq!((failure.id, failure.reason), (4, "feedback timeout"));
+}
+
+#[test]
+fn bench_expires_enable_and_individual_feedback() {
+    let mut app = bench_mit(&[4, 5]);
+    app.receive(&bench_reply(4, 0), 1_001_000);
+    app.receive(&bench_reply(5, 1), 1_001_000);
+    assert_eq!(app.bench_ready(1_001_000), Ok(false));
+    assert_eq!(
+        app.bench_ready(1_002_000).unwrap_err().reason,
+        "enable timeout"
+    );
+    let mut app = bench_mit(&[4, 5]);
+    app.receive(&bench_reply(4, 1), 3_000);
+    app.receive(&bench_reply(5, 1), 3_000);
+    app.release_bench(3_000);
+    app.receive(&bench_reply(5, 1), 23_000);
+    assert_eq!(app.bench_ready(23_000), Ok(true));
+    let failure = app.bench_ready(23_001).unwrap_err();
+    assert_eq!((failure.id, failure.reason), (4, "feedback timeout"));
+}
+
 const FD_MODELS: [Model; 8] = [
     Model::Dm4310,
     Model::Dm4310P,

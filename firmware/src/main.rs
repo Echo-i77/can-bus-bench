@@ -10,7 +10,6 @@ mod console;
 mod fleet;
 
 use can_bus_core::{App, Bus, BusMask, FrameQueue};
-use dm_mc02::{CanRx, CanTx, FdCanRx, FdCanTx};
 use embassy_executor::Spawner;
 use embassy_time::Instant;
 use firmware_common::can::{receive_fd, try_write_fd};
@@ -65,33 +64,44 @@ async fn main(spawner: Spawner) {
             fleet::Sessions::stop_all,
         );
 
-        service_classic(
-            Bus::Can1,
-            &mut sessions,
-            &mut can1_tx,
-            &can1_rx,
-            now_us,
-            dt_us,
-            &mut queue,
-        );
-        service_fd(
-            Bus::Can2,
-            &mut sessions,
-            &mut can2_tx,
-            &can2_rx,
-            now_us,
-            dt_us,
-            &mut queue,
-        );
-        service_fd(
-            Bus::Can3,
-            &mut sessions,
-            &mut can3_tx,
-            &can3_rx,
-            now_us,
-            dt_us,
-            &mut queue,
-        );
+        if sessions.active(Bus::Can1, now_us) {
+            for (frame, at) in can1_rx.receive_batch() {
+                sessions.receive(Bus::Can1, &frame, at.as_micros());
+            }
+        }
+        for (bus, rx) in [(Bus::Can2, &can2_rx), (Bus::Can3, &can3_rx)] {
+            if sessions.active(bus, now_us) {
+                for (frame, at) in receive_fd(rx) {
+                    sessions.receive(bus, &frame, at);
+                }
+            }
+        }
+        if let Err((bus, error)) = sessions.prepare(now_us) {
+            send_notice(format_args!(
+                "{} ID {}: {} (state {:?}); stopped all buses",
+                bus.key(),
+                error.id,
+                error.reason,
+                error.state
+            ));
+        }
+        for bus in Bus::ALL {
+            if !sessions.active(bus, now_us) {
+                continue;
+            }
+            let work_start = Instant::now();
+            sessions.step(bus, now_us, dt_us, &mut queue);
+            for frame in queue.as_slice() {
+                let accepted = match bus {
+                    Bus::Can1 => can1_tx.try_write(*frame),
+                    Bus::Can2 => try_write_fd(&mut can2_tx, frame),
+                    Bus::Can3 => try_write_fd(&mut can3_tx, frame),
+                };
+                sessions.note_tx(bus, accepted);
+            }
+            let work_us = work_start.elapsed().as_micros().min(u64::from(u32::MAX)) as u32;
+            sessions.note_work(bus, dt_us, work_us);
+        }
 
         for bus in Bus::ALL {
             if !sessions.is_enabled(bus) {
@@ -117,54 +127,4 @@ async fn main(spawner: Spawner) {
         }
         watchdog.pet();
     }
-}
-
-fn service_classic(
-    bus: Bus,
-    sessions: &mut fleet::Sessions,
-    tx: &mut CanTx,
-    rx: &CanRx,
-    now_us: u64,
-    dt_us: u32,
-    queue: &mut FrameQueue,
-) {
-    if !sessions.active(bus, now_us) {
-        return;
-    }
-    for (frame, at) in rx.receive_batch() {
-        sessions.receive(bus, &frame, at.as_micros());
-    }
-    let work_start = Instant::now();
-    sessions.step(bus, now_us, dt_us, queue);
-    for frame in queue.as_slice() {
-        let accepted = tx.try_write(*frame);
-        sessions.note_tx(bus, accepted);
-    }
-    let work_us = work_start.elapsed().as_micros().min(u64::from(u32::MAX)) as u32;
-    sessions.note_work(bus, dt_us, work_us);
-}
-
-fn service_fd(
-    bus: Bus,
-    sessions: &mut fleet::Sessions,
-    tx: &mut FdCanTx,
-    rx: &FdCanRx,
-    now_us: u64,
-    dt_us: u32,
-    queue: &mut FrameQueue,
-) {
-    if !sessions.active(bus, now_us) {
-        return;
-    }
-    for (frame, at) in receive_fd(rx) {
-        sessions.receive(bus, &frame, at);
-    }
-    let work_start = Instant::now();
-    sessions.step(bus, now_us, dt_us, queue);
-    for frame in queue.as_slice() {
-        let accepted = try_write_fd(tx, frame);
-        sessions.note_tx(bus, accepted);
-    }
-    let work_us = work_start.elapsed().as_micros().min(u64::from(u32::MAX)) as u32;
-    sessions.note_work(bus, dt_us, work_us);
 }
