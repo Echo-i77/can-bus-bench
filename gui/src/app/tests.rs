@@ -68,3 +68,17 @@ fn arm_start_requires_torque_identity_and_fresh_nine_motor_telemetry() {
     app.arm.latest.as_mut().unwrap().motors[8].age = 101;
     assert!(!app.arm.ready());
 }
+
+#[test]
+fn arm_rates_count_received_windows_in_board_time() {
+    let mut rates = super::ArmRates::default();
+    for t_ms in (0..=1000).step_by(2) {
+        rates.push(&crate::model::Sample {
+            t_ms,
+            tx_ok: 9,
+            rx: 8,
+            ..Default::default()
+        });
+    }
+    assert_eq!(rates.measured, Some((500, 4500, 4000)));
+}

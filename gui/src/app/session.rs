@@ -255,6 +255,7 @@ impl GuiApp {
             }
         }
         if self.arm_mode {
+            self.arm.rates.push(&sample);
             self.arm.latest = Some(sample);
             self.arm.last_sample = Some(Instant::now());
         } else {

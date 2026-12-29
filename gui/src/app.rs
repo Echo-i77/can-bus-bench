@@ -34,7 +34,41 @@ const ARM_MODELS: [(u16, Model); 9] = [
     (9, Model::Dm3507),
 ];
 
+/// Aggregate the received one-tick windows using board time, independent of UI frame rate.
+#[derive(Default)]
+struct ArmRates {
+    since: Option<u64>,
+    windows: u64,
+    tx: u64,
+    rx: u64,
+    measured: Option<(u64, u64, u64)>,
+}
+
+impl ArmRates {
+    fn push(&mut self, sample: &Sample) {
+        let now = sample.t_ms;
+        let since = *self.since.get_or_insert(now);
+        if now < since {
+            *self = Self::default();
+            return;
+        }
+        let elapsed = now - since;
+        if elapsed >= 1000 {
+            let rate = |n: u64| n * 1000 / elapsed;
+            self.measured = Some((rate(self.windows), rate(self.tx), rate(self.rx)));
+            self.since = Some(now);
+            self.windows = 0;
+            self.tx = 0;
+            self.rx = 0;
+        }
+        self.windows += 1;
+        self.tx += u64::from(sample.tx_ok);
+        self.rx += u64::from(sample.rx);
+    }
+}
+
 struct ArmState {
+    rates: ArmRates,
     torque_profile: bool,
     latest: Option<Sample>,
     last_sample: Option<Instant>,
@@ -67,6 +101,7 @@ impl ArmState {
             last_sample: None,
             position: None,
             last_position: None,
+            rates: ArmRates::default(),
             torque_profile: false,
             history: ArmHistory::new(ARM_MODELS.len()),
         }

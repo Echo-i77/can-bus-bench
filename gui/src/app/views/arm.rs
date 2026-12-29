@@ -103,6 +103,9 @@ impl GuiApp {
             .show(ui, |ui| {
                 theme::section(ui, "CAN2 bus status (from $S)", |ui| {
                     if self.arm.latest.is_some() {
+                        if let Some((hz, tx, rx)) = self.arm.rates.measured {
+                            ui.monospace(format!("Last window | USB $S {hz} Hz | CAN2 queued {tx}/s | received {rx}/s (all IDs)"));
+                        }
                         metrics_grid(ui, "arm_metrics", &sample_metrics(&sample));
                     } else {
                         ui.label(RichText::new("no $S sample yet").color(palette.muted_text));
