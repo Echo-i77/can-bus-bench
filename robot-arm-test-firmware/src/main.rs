@@ -1,9 +1,4 @@
-//! Dedicated DM-MC-02 firmware for one nine-joint arm on CAN2.
-//!
-//! The joint table is compiled in: three DM6248P, three DM4340, one DM4310 and two DM3507, all in
-//! MIT position mode on CAN IDs 1-9. Unlike the general firmware this image starts with a fixed
-//! motor list, so a START holds every joint where it is and `POS` moves it. The motor bytes still
-//! come from `can-bus-core`; this crate only wires USB, CAN and the loop together.
+//! Fixed nine-axis MIT torque bench on CAN2 FD.
 
 #![no_std]
 #![no_main]
@@ -11,9 +6,10 @@
 
 mod console;
 mod schedule;
+mod torque;
 
 use can_bus_core::telemetry::TextBuf;
-use can_bus_core::{App, Bus, ControlMode, Model, SlotConfig};
+use can_bus_core::{App, Bus};
 use dm_mc02::{FdCanRx, FdCanTx};
 use embassy_executor::Spawner;
 use embassy_time::{Duration, Instant, Timer};
@@ -32,36 +28,6 @@ const _: () = assert!(core::mem::size_of::<App<32>>() <= 10_000);
 static APP: StaticCell<App<32>> = StaticCell::new();
 static POSITION: StaticCell<TextBuf<POSITION_BITS>> = StaticCell::new();
 
-/// One compiled-in joint. The gains are starting values, not a tuned result.
-#[derive(Clone, Copy)]
-struct Joint {
-    model: Model,
-    can_id: u16,
-    mit_kp: f32,
-    mit_kd: f32,
-}
-
-const fn joint(model: Model, can_id: u16, kp: f32, kd: f32) -> Joint {
-    Joint {
-        model,
-        can_id,
-        mit_kp: kp,
-        mit_kd: kd,
-    }
-}
-
-const JOINTS: [Joint; schedule::JOINT_COUNT] = [
-    joint(Model::Dm6248P, 1, 50.0, 2.0),
-    joint(Model::Dm6248P, 2, 50.0, 2.0),
-    joint(Model::Dm6248P, 3, 50.0, 2.0),
-    joint(Model::Dm4340, 4, 40.0, 1.5),
-    joint(Model::Dm4340, 5, 40.0, 1.5),
-    joint(Model::Dm4340, 6, 40.0, 1.5),
-    joint(Model::Dm4310, 7, 30.0, 1.0),
-    joint(Model::Dm3507, 8, 12.0, 0.4),
-    joint(Model::Dm3507, 9, 12.0, 0.4),
-];
-
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
     let board = init_board("robot-arm-test-firmware");
@@ -73,11 +39,11 @@ async fn main(spawner: Spawner) {
 
     let now_us = Instant::now().as_micros();
     let app = APP.init(App::<32>::new(now_us, Bus::Can2));
-    load_joints(app, now_us).expect("the compiled-in joint table is valid");
+    torque::load_joints(app, now_us).expect("the compiled-in joint table is valid");
     let position = POSITION.init(TextBuf::new());
     let mut schedule = Schedule::new();
     send_notice(format_args!(
-        "ready: 9-joint arm on CAN2 FD, MIT position, IDs 1-9. Send START; a command is needed every 3 s."
+        "ready: 9-joint arm on CAN2 FD, MIT torque, IDs 1-9. Send START; a command is needed every 3 s."
     ));
 
     let mut control = ControlLoop::new(CONTROL_HZ);
@@ -114,18 +80,6 @@ async fn main(spawner: Spawner) {
     }
 }
 
-fn load_joints(app: &mut App<32>, now_us: u64) -> Result<(), can_bus_core::ConfigError> {
-    for joint in JOINTS {
-        // PMAX, VMAX, TMAX and the output limit come from the catalogue's model defaults.
-        let mut config = SlotConfig::new(joint.model, ControlMode::Mit, joint.can_id);
-        config.master_id = joint.can_id + 0x10;
-        config.mit_kp = joint.mit_kp;
-        config.mit_kd = joint.mit_kd;
-        app.add_motor(config, now_us)?;
-    }
-    Ok(())
-}
-
 async fn service_can2(
     app: &mut App<32>,
     tx: &mut FdCanTx,
@@ -136,6 +90,9 @@ async fn service_can2(
 ) {
     for (frame, at) in receive_fd(rx) {
         app.receive(&frame, at);
+    }
+    if let Some(reason) = torque::guard(app, tick_start.as_micros()) {
+        send_notice(format_args!("stopped: {reason}"));
     }
     let start = Instant::now();
     schedule.begin_tick(app, tick_start.as_micros(), dt_us);

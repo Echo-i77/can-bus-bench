@@ -1,7 +1,4 @@
-//! The arm's ASCII command line on the USB CDC port. It exposes only what a nine-joint position
-//! test needs: start/stop, an absolute angle per joint, and the MIT gains. The joint table itself
-//! is compiled into `main.rs`.
-
+//! USB commands for the fixed torque test.
 use can_bus_core::telemetry::TextBuf;
 use can_bus_core::{App, StartError};
 use core::fmt::Write;
@@ -10,8 +7,6 @@ const BUFFER: usize = 2048;
 
 pub fn handle_line(app: &mut App<32>, line: &str, now_us: u64, out: &mut TextBuf<BUFFER>) {
     out.clear();
-    // Any line proves the host is alive; the loop stops after three seconds without one.
-    app.touch_command(now_us);
     let mut words = line.split_whitespace();
     let Some(command) = words.next() else {
         return;
@@ -19,6 +14,7 @@ pub fn handle_line(app: &mut App<32>, line: &str, now_us: u64, out: &mut TextBuf
     if command.eq_ignore_ascii_case("HELP") {
         help(out);
     } else if command.eq_ignore_ascii_case("PING") {
+        app.touch_command(now_us);
         let _ = writeln!(out, "$R,pong,{}", now_us / 1000);
     } else if command.eq_ignore_ascii_case("CAPS") {
         let _ = writeln!(out, "$R,caps,2,1,2,FD,32");
@@ -29,25 +25,16 @@ pub fn handle_line(app: &mut App<32>, line: &str, now_us: u64, out: &mut TextBuf
     } else if command.eq_ignore_ascii_case("STOP") {
         app.stop(now_us);
         notice(out, "stopped");
-    } else if command.eq_ignore_ascii_case("HOLD") {
-        hold(app, now_us, out);
-    } else if command.eq_ignore_ascii_case("POS") {
-        position(app, &mut words, now_us, out);
-    } else if command.eq_ignore_ascii_case("MIT") {
-        gains(app, &mut words, out);
     } else {
         notice(out, "unknown command; send HELP");
     }
 }
 
 fn help(out: &mut TextBuf<BUFFER>) {
+    notice(out, "commands: START STOP STATUS CAPS PING HELP");
     notice(
         out,
-        "commands: START STOP HOLD POS <slot 0-8> <rad> MIT <slot 0-8> <kp> <kd> STATUS CAPS PING",
-    );
-    notice(
-        out,
-        "START holds every joint at its current angle; send a command at least every 3 s",
+        "START runs fixed MIT torque until STOP or a protection trip",
     );
 }
 
@@ -70,72 +57,11 @@ fn start(app: &mut App<32>, now_us: u64, out: &mut TextBuf<BUFFER>) {
         }
         return;
     }
-    if hold_all(app, now_us) != app.count() {
-        notice(out, "could not read every joint angle");
-        return;
-    }
-    match app.start(now_us) {
+    match app.start_bench(now_us) {
         Ok(()) => {
             let _ = writeln!(out, "$R,started,{}", app.count());
         }
         Err(error) => notice(out, start_error(error)),
-    }
-}
-
-fn hold(app: &mut App<32>, now_us: u64, out: &mut TextBuf<BUFFER>) {
-    let held = hold_all(app, now_us);
-    if held == app.count() {
-        let _ = writeln!(out, "$R,held,{held}");
-    } else {
-        notice(
-            out,
-            "some joints have no feedback; HOLD did not apply to them",
-        );
-    }
-}
-
-/// Holds every joint that has feedback and returns how many did.
-fn hold_all(app: &mut App<32>, now_us: u64) -> usize {
-    (0..app.count())
-        .filter(|index| app.hold_position(*index, now_us))
-        .count()
-}
-
-fn position(
-    app: &mut App<32>,
-    words: &mut core::str::SplitWhitespace<'_>,
-    now_us: u64,
-    out: &mut TextBuf<BUFFER>,
-) {
-    let slot = words.next().and_then(|word| word.parse::<usize>().ok());
-    let angle = words.next().and_then(parse_f32);
-    let (Some(slot), Some(angle)) = (slot, angle) else {
-        notice(out, "usage: POS <slot 0-8> <rad>");
-        return;
-    };
-    if !app.running {
-        notice(out, "start first; START holds the current angles");
-        return;
-    }
-    if app.set_position(slot, angle, now_us) {
-        let _ = writeln!(out, "$R,pos,{slot},{angle:.4}");
-    } else {
-        notice(out, "slot is not a MIT joint or the angle is not finite");
-    }
-}
-
-fn gains(app: &mut App<32>, words: &mut core::str::SplitWhitespace<'_>, out: &mut TextBuf<BUFFER>) {
-    let slot = words.next().and_then(|word| word.parse::<usize>().ok());
-    let kp = words.next().and_then(parse_f32);
-    let kd = words.next().and_then(parse_f32);
-    let (Some(slot), Some(kp), Some(kd)) = (slot, kp, kd) else {
-        notice(out, "usage: MIT <slot 0-8> <kp> <kd>");
-        return;
-    };
-    if app.set_mit_gains(slot, kp, kd) {
-        let _ = writeln!(out, "$R,mit,{slot},{kp:.3},{kd:.3}");
-    } else {
-        notice(out, "slot is out of range or a gain is invalid");
     }
 }
 
@@ -147,6 +73,7 @@ fn status(app: &App<32>, now_us: u64, out: &mut TextBuf<BUFFER>) {
         u8::from(app.running),
         app.config_version
     );
+    notice(out, "arm MIT torque v1");
     for index in 0..app.count() {
         let Some(slot) = app.slot(index) else {
             continue;
@@ -180,8 +107,4 @@ fn start_error(error: StartError) -> &'static str {
 
 fn notice(out: &mut TextBuf<BUFFER>, text: &str) {
     let _ = writeln!(out, "# {text}");
-}
-
-fn parse_f32(text: &str) -> Option<f32> {
-    text.parse::<f32>().ok().filter(|value| value.is_finite())
 }
