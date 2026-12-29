@@ -29,12 +29,47 @@ const ARM_MODELS: [(u16, Model); 9] = [
     (4, Model::Dm4340),
     (5, Model::Dm4340),
     (6, Model::Dm4340),
-    (7, Model::Dm4310),
+    (7, Model::Dm4310P),
     (8, Model::Dm3507),
     (9, Model::Dm3507),
 ];
 
+/// Aggregate the received one-tick windows using board time, independent of UI frame rate.
+#[derive(Default)]
+struct ArmRates {
+    since: Option<u64>,
+    windows: u64,
+    tx: u64,
+    rx: u64,
+    measured: Option<(u64, u64, u64)>,
+}
+
+impl ArmRates {
+    fn push(&mut self, sample: &Sample) {
+        let now = sample.t_ms;
+        let since = *self.since.get_or_insert(now);
+        if now < since {
+            *self = Self::default();
+            return;
+        }
+        let elapsed = now - since;
+        if elapsed >= 1000 {
+            let rate = |n: u64| n * 1000 / elapsed;
+            self.measured = Some((rate(self.windows), rate(self.tx), rate(self.rx)));
+            self.since = Some(now);
+            self.windows = 0;
+            self.tx = 0;
+            self.rx = 0;
+        }
+        self.windows += 1;
+        self.tx += u64::from(sample.tx_ok);
+        self.rx += u64::from(sample.rx);
+    }
+}
+
 struct ArmState {
+    rates: ArmRates,
+    torque_profile: bool,
     latest: Option<Sample>,
     last_sample: Option<Instant>,
     position: Option<PositionSample>,
@@ -43,12 +78,31 @@ struct ArmState {
 }
 
 impl ArmState {
+    fn fresh(&self) -> bool {
+        self.last_sample
+            .is_some_and(|at| at.elapsed().as_millis() < 250)
+    }
+
+    fn ready(&self) -> bool {
+        self.torque_profile
+            && self.fresh()
+            && self.latest.as_ref().is_some_and(|s| {
+                s.bus == Bus::Can2
+                    && !s.running
+                    && s.count == ARM_MODELS.len()
+                    && s.motors.len() == ARM_MODELS.len()
+                    && s.motors.iter().all(|m| m.age < 100 && m.state <= 1)
+            })
+    }
+
     fn new() -> Self {
         Self {
             latest: None,
             last_sample: None,
             position: None,
             last_position: None,
+            rates: ArmRates::default(),
+            torque_profile: false,
             history: ArmHistory::new(ARM_MODELS.len()),
         }
     }
@@ -123,7 +177,6 @@ pub(super) struct GuiApp {
     arm: ArmState,
     arm_mode: bool,
     show_arm: bool,
-    arm_show_targets: bool,
     sim: bool,
     sim_started: Instant,
     sim_last: Instant,
@@ -182,7 +235,6 @@ impl GuiApp {
             arm: ArmState::new(),
             arm_mode: false,
             show_arm: false,
-            arm_show_targets: false,
             sim,
             sim_started: Instant::now(),
             sim_last: Instant::now(),

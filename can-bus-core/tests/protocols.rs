@@ -106,6 +106,17 @@ fn a_dm_mit_command_carries_position_velocity_gains_and_torque() {
 }
 
 #[test]
+fn arm_j5_accepts_feedback_on_id_0x17_only() {
+    let mut config = SlotConfig::new(Model::Dm4310, ControlMode::Mit, 7);
+    config.master_id = 0x17;
+    let mut driver = driver(&config);
+    let data = [0x17, 0x7F, 0xFF, 0x80, 0x08, 0x00, 0, 0];
+    assert!(!driver.receive(&Frame::from_array(7, data), 1_000));
+    assert!(!driver.receive(&Frame::from_array(0x11, data), 1_000));
+    assert!(driver.receive(&Frame::from_array(0x17, data), 1_000));
+}
+
+#[test]
 fn a_dm_mit_reply_decodes_position_velocity_and_torque_in_output_units() {
     let mut config = SlotConfig::new(Model::Dm4310, ControlMode::Mit, 1);
     config.master_id = 2;

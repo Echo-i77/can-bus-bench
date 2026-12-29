@@ -49,6 +49,9 @@ impl GuiApp {
                     palette.muted_text
                 };
                 ui.colored_label(color, &self.status);
+                if self.arm_mode && self.link.is_some() && ui.button("STOP arm").clicked() {
+                    self.send("STOP");
+                }
                 if self.arm_mode && ui.button("Arm analysis").clicked() {
                     self.show_arm = true;
                 }
@@ -59,10 +62,8 @@ impl GuiApp {
             ui.separator();
             if self.arm_mode {
                 ui.label(
-                    RichText::new(
-                        "robot-arm-test-firmware: read-only arm analysis; PING is sent every 1 s.",
-                    )
-                    .color(palette.muted_text),
+                    RichText::new("CAN2 arm | PING every second while telemetry is fresh")
+                        .color(palette.muted_text),
                 );
             } else {
                 ui.horizontal_wrapped(|ui| {

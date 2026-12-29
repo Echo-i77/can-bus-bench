@@ -179,6 +179,10 @@ impl GuiApp {
             }
             return;
         }
+        if line.trim() == "# arm MIT torque v1" {
+            self.arm.torque_profile = true;
+            return;
+        }
         if line.starts_with("$R,pong,") {
             return;
         }
@@ -251,6 +255,7 @@ impl GuiApp {
             }
         }
         if self.arm_mode {
+            self.arm.rates.push(&sample);
             self.arm.latest = Some(sample);
             self.arm.last_sample = Some(Instant::now());
         } else {

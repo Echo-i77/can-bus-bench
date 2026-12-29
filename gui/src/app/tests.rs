@@ -49,3 +49,36 @@ fn stop_and_firmware_errors_drop_the_pending_request() {
     app.handle_line("# CAN ID 0x201 is already in use on this bus");
     assert!(app.config.is_none());
 }
+
+#[test]
+fn arm_start_requires_torque_identity_and_fresh_nine_motor_telemetry() {
+    let mut app = GuiApp::with_ports(Vec::new(), false, true);
+    app.arm_mode = true;
+    let mut sample = crate::model::Sample {
+        bus: Bus::Can2,
+        count: 9,
+        ..Default::default()
+    };
+    sample.motors.resize(9, Default::default());
+    app.arm.latest = Some(sample);
+    app.arm.last_sample = Some(Instant::now());
+    assert!(!app.arm.ready());
+    app.handle_line("# arm MIT torque v1");
+    assert!(app.arm.ready());
+    app.arm.latest.as_mut().unwrap().motors[8].age = 101;
+    assert!(!app.arm.ready());
+}
+
+#[test]
+fn arm_rates_count_received_windows_in_board_time() {
+    let mut rates = super::ArmRates::default();
+    for t_ms in (0..=1000).step_by(2) {
+        rates.push(&crate::model::Sample {
+            t_ms,
+            tx_ok: 9,
+            rx: 8,
+            ..Default::default()
+        });
+    }
+    assert_eq!(rates.measured, Some((500, 4500, 4000)));
+}

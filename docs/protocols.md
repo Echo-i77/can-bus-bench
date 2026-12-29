@@ -32,6 +32,9 @@ ID rules the slot table enforces:
 | force-position | `0x300 + CAN_ID` | p f32 LE, speed u16 LE (rad/s × 100), current u16 LE (per unit × 10000) |
 | one-to-four | 0x3FE (ID 1-4), 0x4FE (ID 5-8) | ±16384 = model current range, little-endian |
 
+The fixed nine-joint arm expects `MST_ID = CAN_ID + 0x10`. For example, J5 uses
+command ID 7 and feedback ID 0x17 (23 decimal). The general bench uses the configured master ID.
+
 Feedback arrives on the motor's `MST_ID` (set with the DAMIAO tool), 8 bytes:
 
 | Byte | Meaning |
@@ -77,7 +80,7 @@ before restarting. STOP cancels startup and sends disable frames.
   disabled or losing feedback for over 20 ms stops all enabled buses. A USB notice identifies
   the bus and motor ID. The communication watchdog can stop a silent bus earlier.
   A new START is required. The experimental one-to-four mode has no enable acknowledgement.
-- The dedicated arm firmware keeps its own clear-faults and enable schedule.
+- The dedicated arm uses the same acknowledgement gate and stops all nine on an active feedback age of 10 ms.
 
 The nine-joint arm computes all nine MIT commands at 1 kHz. Each millisecond it schedules
 five commands at the start and four at 400 µs, with a retry at 700 µs if needed. Startup adds
@@ -210,7 +213,7 @@ slot order. A parser may also accept the older 24-field form and treat it as CAN
 - The test target is always a speed in output rpm, except a MIT slot with an absolute position
   target: that clears the speed target and sends the slewed angle with the slot's MIT kp/kd and no
   torque feedforward. The GUI sets speed targets; the dedicated
-  [robot-arm-test-firmware/](../robot-arm-test-firmware/) uses position targets.
+  [robot-arm-test-firmware/](../robot-arm-test-firmware/) uses fixed open-loop MIT torque with zero gains.
 - Current, voltage and torque modes close a speed PID in the firmware; open loop sends each
   motor's own value instead.
 - Speed modes send the target straight to the motor's own speed loop.

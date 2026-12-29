@@ -105,7 +105,9 @@ impl GuiApp {
             return;
         }
         if self.arm_mode {
-            self.send("PING");
+            if self.arm.fresh() {
+                self.send("PING");
+            }
             return;
         }
         let buses: Vec<Bus> = Bus::ALL
