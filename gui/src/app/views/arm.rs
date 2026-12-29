@@ -3,7 +3,7 @@ use crate::app::{ARM_MODELS, GuiApp};
 use crate::model::HISTORY_SECONDS;
 use crate::theme;
 use eframe::egui::{self, RichText};
-use egui_plot::{Legend, Line, LineStyle, Plot};
+use egui_plot::{Legend, Line, Plot};
 
 impl GuiApp {
     pub(super) fn arm_window(&mut self, ctx: &egui::Context) {
@@ -38,7 +38,7 @@ impl GuiApp {
             }
             ui.separator();
             ui.label(
-                RichText::new("3x DM6248P, 3x DM4340, DM4310, 2x DM3507 (CAN2, MIT position)")
+                RichText::new("3x DM6248P, 3x DM4340, DM4310P, 2x DM3507 (CAN2 FD)")
                     .color(palette.muted_text),
             );
         });
@@ -65,11 +65,36 @@ impl GuiApp {
                 ui.label(RichText::new("waiting for $P telemetry").color(palette.muted_text));
             }
             ui.separator();
-            ui.label(
-                RichText::new("read-only monitor; PING is sent every 1 s")
-                    .color(palette.muted_text),
-            );
+            ui.add_enabled_ui(self.link.is_some() && self.arm_mode, |ui| {
+                if ui.button("STATUS").clicked() {
+                    self.send("STATUS");
+                }
+                if ui
+                    .add_enabled(self.arm.ready(), egui::Button::new("START"))
+                    .clicked()
+                {
+                    self.send("START");
+                }
+                if ui.button("STOP").clicked() {
+                    self.send("STOP");
+                }
+            });
         });
+        if self.arm.torque_profile {
+            let running = self.arm.latest.as_ref().is_some_and(|s| s.running);
+            let state = if !self.arm.fresh() {
+                "Telemetry stale"
+            } else if running {
+                "Enabling / running"
+            } else if self.arm.ready() {
+                "Ready"
+            } else {
+                "Waiting for nine healthy replies"
+            };
+            ui.colored_label(palette.warning, format!("{state} | START applies continuous MIT torque to all nine motors until STOP or a trip."));
+        } else {
+            ui.label("Monitor only. Press STATUS to verify torque firmware before START.");
+        }
         ui.add_space(4.0);
 
         let sample = self.arm.latest.clone().unwrap_or_default();
@@ -120,9 +145,9 @@ impl GuiApp {
                                     "#",
                                     "CAN ID",
                                     "Model",
-                                    "Target rad",
+                                    "MST hex",
                                     "Angle rad",
-                                    "Error rad",
+                                    "Preset Nm",
                                     "Speed rpm",
                                     "Torque Nm",
                                     "Current A",
@@ -144,9 +169,6 @@ impl GuiApp {
                                 for (index, (can_id, model)) in ARM_MODELS.iter().enumerate() {
                                     let motor =
                                         sample.motors.get(index).copied().unwrap_or_default();
-                                    let target = position
-                                        .and_then(|position| position.targets.get(index))
-                                        .copied();
                                     let angle = position
                                         .and_then(|position| position.angles.get(index))
                                         .copied();
@@ -159,17 +181,21 @@ impl GuiApp {
                                     ui.label(text(format!("{}", index + 1)));
                                     ui.label(text(format!("{can_id}")));
                                     ui.label(text(model.info().key.to_string()));
-                                    ui.label(text(format_angle(target)));
+                                    ui.label(text(format!("0x{:02X}", can_id + 0x10)));
                                     ui.label(text(format_angle(angle)));
-                                    let error = match (target, angle) {
-                                        (Some(target), Some(angle))
-                                            if target.is_finite() && angle.is_finite() =>
-                                        {
-                                            format!("{:+.4}", target - angle)
-                                        }
-                                        _ => "--".into(),
+                                    let preset = match index {
+                                        0..=5 => "5.0",
+                                        6 => "3.5",
+                                        _ => "0.8",
                                     };
-                                    ui.label(text(error));
+                                    ui.label(text(
+                                        if self.arm.torque_profile {
+                                            preset
+                                        } else {
+                                            "--"
+                                        }
+                                        .into(),
+                                    ));
                                     ui.label(text(format!("{:.1}", motor.actual)));
                                     ui.label(text(format!("{:.2}", motor.torque)));
                                     ui.label(text(format!("{:.2}", motor.current)));
@@ -203,14 +229,6 @@ impl GuiApp {
 
                 theme::section(ui, "Joint angles (last 30 s)", |ui| {
                     let palette = theme::Palette::of(ui.visuals());
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            RichText::new("solid: measured angle; dashed: target")
-                                .color(palette.muted_text),
-                        );
-                        ui.checkbox(&mut self.arm_show_targets, "Show targets");
-                    });
-                    let show_targets = self.arm_show_targets;
                     let history = &self.arm.history;
                     let end = history
                         .latest_time()
@@ -241,20 +259,6 @@ impl GuiApp {
                                         )
                                         .color(color)
                                         .width(1.5),
-                                    );
-                                }
-                                if show_targets
-                                    && let Some(series) = history.targets.get(index)
-                                    && series.len() >= 2
-                                {
-                                    let stride = (series.len() / 1_000).max(1);
-                                    let points: Vec<[f64; 2]> =
-                                        series.iter().step_by(stride).copied().collect();
-                                    plot_ui.line(
-                                        Line::new(format!("j{} target", index + 1), points)
-                                            .color(color)
-                                            .style(LineStyle::dashed_dense())
-                                            .width(1.0),
                                     );
                                 }
                             }

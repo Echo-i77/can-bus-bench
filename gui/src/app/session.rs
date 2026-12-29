@@ -179,6 +179,10 @@ impl GuiApp {
             }
             return;
         }
+        if line.trim() == "# arm MIT torque v1" {
+            self.arm.torque_profile = true;
+            return;
+        }
         if line.starts_with("$R,pong,") {
             return;
         }
