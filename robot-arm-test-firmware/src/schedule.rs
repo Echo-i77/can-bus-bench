@@ -57,6 +57,9 @@ impl Schedule {
             for frame in commands {
                 self.commands.push(*frame);
             }
+            // A gate tick can have eight commands and one enable instead of nine.
+            // A previous full queue may have left the cursor on slot eight.
+            self.next %= commands.len();
             self.remaining = commands.len();
         }
         self.special_budget = if self.running { 1 } else { JOINT_COUNT };

@@ -10,7 +10,6 @@ mod torque;
 
 use can_bus_core::telemetry::TextBuf;
 use can_bus_core::{App, Bus};
-use dm_mc02::{FdCanRx, FdCanTx};
 use embassy_executor::Spawner;
 use embassy_time::{Duration, Instant, Timer};
 use firmware_common::can::{receive_fd, try_write_fd};
@@ -21,7 +20,6 @@ use static_cell::StaticCell;
 
 const POSITION_BITS: usize = 512;
 const CONTROL_HZ: u64 = 1000;
-const TELEMETRY_MS: u64 = 10;
 
 const _: () = assert!(core::mem::size_of::<App<32>>() <= 10_000);
 
@@ -47,7 +45,6 @@ async fn main(spawner: Spawner) {
     ));
 
     let mut control = ControlLoop::new(CONTROL_HZ);
-    let mut last_telemetry_us = 0;
 
     loop {
         let (tick_start, dt_us) = control.tick().await;
@@ -55,60 +52,41 @@ async fn main(spawner: Spawner) {
 
         usb.poll(app, now_us, console::handle_line, App::stop);
 
-        service_can2(
-            app,
-            &mut can2_tx,
-            &can2_rx,
-            tick_start,
-            dt_us,
-            &mut schedule,
-        )
-        .await;
-
-        if now_us.saturating_sub(last_telemetry_us) >= TELEMETRY_MS * 1000 {
-            last_telemetry_us = now_us;
-            let seq = app.seq;
-            usb.send_telemetry(app, now_us, can2_rx.budget_exhaustions());
-
-            position.clear();
-            if write_positions(app, seq, now_us, &mut *position).is_ok() {
-                let _ = try_send_line(position);
-            }
+        for (frame, at) in receive_fd(&can2_rx) {
+            app.receive(&frame, at);
         }
-
-        watchdog.pet();
-    }
-}
-
-async fn service_can2(
-    app: &mut App<32>,
-    tx: &mut FdCanTx,
-    rx: &FdCanRx,
-    tick_start: Instant,
-    dt_us: u32,
-    schedule: &mut Schedule,
-) {
-    for (frame, at) in receive_fd(rx) {
-        app.receive(&frame, at);
-    }
-    if let Some(reason) = torque::guard(app, tick_start.as_micros()) {
-        send_notice(format_args!("stopped: {reason}"));
-    }
-    let start = Instant::now();
-    schedule.begin_tick(app, tick_start.as_micros(), dt_us);
-    let mut work_us = start.elapsed().as_micros();
-    for offset in schedule::BATCH_OFFSETS_US {
-        if !schedule.pending() {
-            break;
-        }
-        if offset != 0 {
-            Timer::at(tick_start + Duration::from_micros(offset)).await;
+        if let Some(reason) = torque::guard(app, now_us) {
+            send_notice(format_args!("stopped: {reason}"));
         }
         let start = Instant::now();
-        schedule.send_batch(app, offset == 0, |frame| try_write_fd(tx, frame));
-        work_us += start.elapsed().as_micros();
+        schedule.begin_tick(app, now_us, dt_us);
+        let mut work_us = start.elapsed().as_micros();
+        // Use the gap between TX batches for USB formatting. Never await USB
+        // capacity or count a second copy of the last CAN reply as new RX.
+        for offset in schedule::BATCH_OFFSETS_US {
+            if offset != 0 {
+                if !schedule.pending() {
+                    break;
+                }
+                Timer::at(tick_start + Duration::from_micros(offset)).await;
+            }
+            let start = Instant::now();
+            schedule.send_batch(app, offset == 0, |frame| try_write_fd(&mut can2_tx, frame));
+            if offset == 0 {
+                let seq = app.seq;
+                usb.send_telemetry(app, now_us, can2_rx.budget_exhaustions());
+                position.clear();
+                if write_positions(app, seq, now_us, &mut *position).is_err()
+                    || !try_send_line(position)
+                {
+                    app.note_telemetry_drop();
+                }
+            }
+            work_us += start.elapsed().as_micros();
+        }
+        app.note_work(dt_us, work_us.min(u64::from(u32::MAX)) as u32);
+        watchdog.pet();
     }
-    app.note_work(dt_us, work_us.min(u64::from(u32::MAX)) as u32);
 }
 
 /// One sample of joint angles: `$P,<seq>,<t_ms>,<count>,<target0>,<angle0>,...` in radians.

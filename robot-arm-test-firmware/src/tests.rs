@@ -68,3 +68,43 @@ fn overspeed_or_missing_feedback_stops_all() {
     assert!(torque::guard(&mut app, 13000).is_some());
     assert!(!app.running);
 }
+
+#[test]
+fn sustained_batches_cover_all_ids_once_and_stop_discards_backlog() {
+    let mut app = started();
+    let mut schedule = Schedule::new();
+    for tick in 4..1004 {
+        let now = tick * 1000;
+        for id in 1..=9 {
+            reply(&mut app, id, 1, 0x80, now);
+        }
+        assert_eq!(torque::guard(&mut app, now), None);
+        schedule.begin_tick(&mut app, now, 1000);
+        let mut seen = [0; 9];
+        for offset in super::schedule::BATCH_OFFSETS_US {
+            schedule.send_batch(&mut app, offset == 0, |frame| {
+                seen[usize::from(frame.id()) - 1] += 1;
+                true
+            });
+        }
+        assert_eq!(seen, [1; 9]);
+    }
+    schedule.begin_tick(&mut app, 1_004_000, 1000);
+    schedule.send_batch(&mut app, true, |_| false);
+    assert!(schedule.pending());
+    app.stop(1_005_000);
+    schedule.begin_tick(&mut app, 1_005_000, 1000);
+    let mut disabled = 0;
+    for offset in super::schedule::BATCH_OFFSETS_US {
+        schedule.send_batch(&mut app, offset == 0, |frame| {
+            if frame.data()[7] == 0xfd {
+                disabled += 1;
+            } else {
+                assert_eq!(frame.data()[6] & 0xf, 8);
+                assert_eq!(frame.data()[7], 0);
+            }
+            true
+        });
+    }
+    assert_eq!(disabled, 9);
+}
