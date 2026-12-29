@@ -32,6 +32,9 @@ ID rules the slot table enforces:
 | force-position | `0x300 + CAN_ID` | p f32 LE, speed u16 LE (rad/s × 100), current u16 LE (per unit × 10000) |
 | one-to-four | 0x3FE (ID 1-4), 0x4FE (ID 5-8) | ±16384 = model current range, little-endian |
 
+The fixed nine-joint arm expects `MST_ID = CAN_ID + 0x10`. For example, J5 uses
+command ID 7 and feedback ID 0x17 (23 decimal). The general bench uses the configured master ID.
+
 Feedback arrives on the motor's `MST_ID` (set with the DAMIAO tool), 8 bytes:
 
 | Byte | Meaning |

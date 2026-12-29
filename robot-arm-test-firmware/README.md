@@ -24,7 +24,7 @@ Before the firmware can control the arm, each motor must be configured with the 
 | Setting | Value |
 |---|---|
 | CAN ID | 1-9, as in the table below |
-| MST_ID (feedback ID) | **same as CAN ID** (1-9) |
+| MST_ID (feedback ID) | **CAN ID + 0x10** (0x11-0x19, decimal 17-25) |
 | PMAX | π rad |
 | VMAX / TMAX | match the table below |
 | CAN FD | enabled, 1 Mbit/s nominal / 5 Mbit/s data |

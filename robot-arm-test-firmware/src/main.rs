@@ -118,7 +118,7 @@ fn load_joints(app: &mut App<32>, now_us: u64) -> Result<(), can_bus_core::Confi
     for joint in JOINTS {
         // PMAX, VMAX, TMAX and the output limit come from the catalogue's model defaults.
         let mut config = SlotConfig::new(joint.model, ControlMode::Mit, joint.can_id);
-        config.master_id = joint.can_id;
+        config.master_id = joint.can_id + 0x10;
         config.mit_kp = joint.mit_kp;
         config.mit_kd = joint.mit_kd;
         app.add_motor(config, now_us)?;
