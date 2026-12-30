@@ -174,6 +174,7 @@ fn run_simulation(fail_speed: bool) {
             } else {
                 assert!(report.contains("stop=complete"), "{report}");
                 assert!(seen.iter().all(|v| *v));
+                assert!(report.contains("all_rates_ok=true"), "{report}");
             }
             return;
         }

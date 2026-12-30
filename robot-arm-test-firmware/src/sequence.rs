@@ -24,6 +24,7 @@ pub struct Test {
     rx: [u32; 9],
     worst: [f32; 9],
     late: u32,
+    rate_ok: bool,
 }
 
 impl Test {
@@ -37,6 +38,7 @@ impl Test {
             rx: [0; 9],
             worst: [0.; 9],
             late: 0,
+            rate_ok: true,
         }
     }
 
@@ -48,6 +50,7 @@ impl Test {
         if self.phase != Idle || app.running || app.stopping(now) || app.count() != 9 {
             return false;
         }
+        self.rate_ok = true;
         self.ping(now);
         self.report.clear();
         self.enter(Scan(1), now);
@@ -81,6 +84,24 @@ impl Test {
                 self.worst
             );
         }
+        if let Load(_) | Hold | Run(_) | Rest(_) = self.phase {
+            let count = if let Load(n) = self.phase { n } else { 9 };
+            let us = (now - self.since).max(1);
+            let hz = |frames: u32| (u64::from(frames) * 1_000_000 + us / 2) / us;
+            let mut rates = [0u64; 9];
+            let mut missing = [0u32; 9];
+            let mut ok = self.late == 0;
+            for i in 0..count {
+                rates[i] = hz(self.rx[i]);
+                missing[i] = self.tx[i].saturating_sub(self.rx[i]);
+                ok &= self.rx[i] == self.tx[i] && rates[i] == 1000;
+            }
+            self.rate_ok &= ok;
+            let _ = write!(
+                self.report,
+                " rx_hz={rates:?} missing={missing:?} rate_ok={ok}"
+            );
+        }
         self.phase = next;
         self.since = now;
         self.tx = [0; 9];
@@ -93,7 +114,11 @@ impl Test {
         app.stop(now);
         if self.phase != Idle {
             self.enter(Idle, now);
-            let _ = write!(self.report, " stop={why} id={id}");
+            let _ = write!(
+                self.report,
+                " stop={why} id={id} all_rates_ok={}",
+                self.rate_ok
+            );
         }
     }
 
@@ -194,7 +219,7 @@ impl Test {
     }
 
     pub fn tick(&mut self, app: &mut App<32>, schedule: &mut Schedule, now: u64, dt: u32) {
-        if self.phase != Idle && schedule.pending() {
+        if self.phase != Idle && now > self.since && schedule.pending() {
             self.late += 1;
         }
         self.advance(app, now);
