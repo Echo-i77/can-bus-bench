@@ -41,8 +41,8 @@ fn nine_torque_frames_and_stop() {
             assert_eq!(data[6] >> 4, 0);
             let raw = u16::from_be_bytes([data[6], data[7]]);
             let (scale, expected) = match count {
-                0..=2 => (30.0, 5.0),
-                3..=5 => (28.0, 5.0),
+                0..=2 => (30.0, 8.0),
+                3..=5 => (28.0, 8.0),
                 6 => (12.5, 3.5),
                 _ => (3.0, 0.8),
             };

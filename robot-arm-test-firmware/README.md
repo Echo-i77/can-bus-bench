@@ -37,8 +37,8 @@ TMAX is the register scale, independent of the software limit. No extra gear con
 
 | Joint | CAN ID | MST_ID (hex) | Model | VMAX | TMAX | Preset | Limit | Speed trip |
 |---|---|---|---|---|---|---|---|---|
-| Upright, J0, J1 | 1–3 | 0x11–0x13 | DM6248P | 7 | 30 | 5 | 8 | 5.6 |
-| J2, J3, J4 | 4–6 | 0x14–0x16 | DM4340 | 10 | 28 | 5 | 8 | 8 |
+| Upright, J0, J1 | 1–3 | 0x11–0x13 | DM6248P | 7 | 30 | 8 | 8 | 5.6 |
+| J2, J3, J4 | 4–6 | 0x14–0x16 | DM4340 | 10 | 28 | 8 | 8 | 8 |
 | J5 | 7 | 0x17 | DM4310P | 30 | 12.5 | 3.5 | 3.5 | 24 |
 | J6, J7 | 8–9 | 0x18–0x19 | DM3507 | 48 | 3 | 0.8 | 0.8 | 38.4 |
 
@@ -50,7 +50,7 @@ for J6 and 7:1 for J7, while the shared catalogue describes the 7:1 DM3507.
 
 Connect USB CDC ACM (0xC0DE:0xCAFE), open Arm analysis and press STATUS if necessary.
 The GUI checks the torque firmware notice and recent feedback from all nine motors.
-It shows the fixed presets alongside measured torque. The firmware ignores position
+The v2 profile uses each software limit as the preset. The GUI shows the fixed presets alongside measured torque. The firmware ignores position
 and gain commands and keeps Kp and Kd at zero. No PID speed loop is active.
 
 - START requires fresh feedback. The board first sends zero torque and waits up to 1 s

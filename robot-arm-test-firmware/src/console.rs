@@ -73,7 +73,7 @@ fn status(app: &App<32>, now_us: u64, out: &mut TextBuf<BUFFER>) {
         u8::from(app.running),
         app.config_version
     );
-    notice(out, "arm MIT torque v1");
+    notice(out, "arm MIT torque v2");
     for index in 0..app.count() {
         let Some(slot) = app.slot(index) else {
             continue;
