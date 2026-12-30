@@ -1,4 +1,4 @@
-//! USB commands for the fixed torque test.
+//! USB commands for the speed test.
 use can_bus_core::telemetry::TextBuf;
 use can_bus_core::{App, StartError};
 use core::fmt::Write;
@@ -32,10 +32,7 @@ pub fn handle_line(app: &mut App<32>, line: &str, now_us: u64, out: &mut TextBuf
 
 fn help(out: &mut TextBuf<BUFFER>) {
     notice(out, "commands: START STOP STATUS CAPS PING HELP");
-    notice(
-        out,
-        "START runs fixed MIT torque until STOP or a protection trip",
-    );
+    notice(out, "START runs MIT speed until STOP or a protection trip");
 }
 
 fn start(app: &mut App<32>, now_us: u64, out: &mut TextBuf<BUFFER>) {
@@ -73,7 +70,7 @@ fn status(app: &App<32>, now_us: u64, out: &mut TextBuf<BUFFER>) {
         u8::from(app.running),
         app.config_version
     );
-    notice(out, "arm MIT torque v2");
+    notice(out, "arm MIT speed v1");
     for index in 0..app.count() {
         let Some(slot) = app.slot(index) else {
             continue;

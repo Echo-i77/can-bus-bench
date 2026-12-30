@@ -1,4 +1,4 @@
-//! Fixed nine-axis MIT torque bench on CAN2 FD.
+//! Fixed nine-axis MIT speed bench on CAN2 FD.
 
 #![no_std]
 #![no_main]
@@ -41,7 +41,7 @@ async fn main(spawner: Spawner) {
     let position = POSITION.init(TextBuf::new());
     let mut schedule = Schedule::new();
     send_notice(format_args!(
-        "ready: 9-joint arm on CAN2 FD, MIT torque, IDs 1-9. Send START; a command is needed every 3 s."
+        "ready: 9-joint arm on CAN2 FD, MIT speed, IDs 1-9. Send START; a command is needed every 3 s."
     ));
 
     let mut control = ControlLoop::new(CONTROL_HZ);
@@ -55,8 +55,8 @@ async fn main(spawner: Spawner) {
         for (frame, at) in receive_fd(&can2_rx) {
             app.receive(&frame, at);
         }
-        if let Some(reason) = torque::guard(app, now_us) {
-            send_notice(format_args!("stopped: {reason}"));
+        if let Some((id, reason)) = torque::guard(app, now_us) {
+            send_notice(format_args!("stopped: ID {id} {reason}"));
         }
         let start = Instant::now();
         schedule.begin_tick(app, now_us, dt_us);

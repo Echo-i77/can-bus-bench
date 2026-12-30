@@ -7,6 +7,15 @@ fn reply(app: &mut App<32>, id: u8, state: u8, speed: u8, at: u64) {
     assert!(app.receive(&Frame::from_array(0x10 + u16::from(id), data), at));
 }
 
+fn app_model(i: usize) -> Model {
+    match i {
+        0..=2 => Model::Dm6248P,
+        3..=5 => Model::Dm4340,
+        6 => Model::Dm4310P,
+        _ => Model::Dm3507,
+    }
+}
+
 fn started() -> App<32> {
     let mut app = App::new(0, Bus::Can2);
     torque::load_joints(&mut app, 0).unwrap();
@@ -29,25 +38,25 @@ fn started() -> App<32> {
 }
 
 #[test]
-fn nine_torque_frames_and_stop() {
+fn nine_speed_frames_and_stop() {
     let mut app = started();
+    app.set_target_all(10.0, 3000);
     let mut schedule = Schedule::new();
     schedule.begin_tick(&mut app, 4000, 1000);
     let mut count = 0;
     for first in [true, false] {
         schedule.send_batch(&mut app, first, |frame| {
             let data = frame.data();
-            assert_eq!(&data[3..6], &[0, 0, 0]);
-            assert_eq!(data[6] >> 4, 0);
-            let raw = u16::from_be_bytes([data[6], data[7]]);
-            let (scale, expected) = match count {
-                0..=2 => (30.0, 8.0),
-                3..=5 => (28.0, 8.0),
-                6 => (12.5, 3.5),
-                _ => (3.0, 0.8),
-            };
-            let nm = (f32::from(raw) / 4095.0 * 2.0 - 1.0) * scale;
-            assert!((nm - expected).abs() < 0.016);
+            let raw_v = u16::from(data[2]) * 16 + u16::from(data[3] >> 4);
+            let raw_kd = u16::from(data[5]) * 16 + u16::from(data[6] >> 4);
+            assert_eq!((data[3] & 15, data[4]), (0, 0));
+            assert_eq!((data[6] & 15, data[7]), (8, 0));
+            let info = app_model(count).info();
+            let v = (f32::from(raw_v) / 4095.0 * 2.0 - 1.0) * info.default_v_max_rad_s;
+            assert!((v - core::f32::consts::TAU / 6.0).abs() < 0.013);
+            let kd = f32::from(raw_kd) * 5.0 / 4095.0;
+            let limit = [8., 8., 8., 8., 8., 8., 3.5, 0.8, 0.8][count];
+            assert!(kd > 0. && kd * (info.default_v_max_rad_s + 1.06) < limit);
             count += 1;
             true
         });
@@ -62,7 +71,7 @@ fn nine_torque_frames_and_stop() {
 fn overspeed_or_missing_feedback_stops_all() {
     let mut app = started();
     reply(&mut app, 6, 1, 0xff, 4000);
-    assert_eq!(torque::guard(&mut app, 4000), Some("overspeed"));
+    assert_eq!(torque::guard(&mut app, 4000), Some((6, "overspeed")));
     assert!(!app.running);
     let mut app = started();
     assert!(torque::guard(&mut app, 13000).is_some());
