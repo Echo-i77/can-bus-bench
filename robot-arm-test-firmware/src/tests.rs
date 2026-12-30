@@ -19,13 +19,12 @@ fn app_model(i: usize) -> Model {
 fn started() -> App<32> {
     let mut app = App::new(0, Bus::Can2);
     torque::load_joints(&mut app, 0).unwrap();
-    let mut out = TextBuf::new();
-    console::handle_line(&mut app, "START", 10, &mut out);
+    assert!(app.start_bench(10).is_err());
     assert!(!app.running);
     for id in 1..=9 {
         reply(&mut app, id, 0, 0x80, 1000);
     }
-    console::handle_line(&mut app, "START", 2000, &mut out);
+    app.start_bench(2000).unwrap();
     assert!(app.running && !app.closed_loop);
     assert_eq!(app.config(6).unwrap().model, Model::Dm4310P);
     for id in 1..=8 {
@@ -63,7 +62,12 @@ fn nine_speed_frames_and_stop() {
     }
     assert_eq!(count, 9);
     assert!(!schedule.pending());
-    console::handle_line(&mut app, "STOP", 5000, &mut TextBuf::new());
+    console::handle_line(
+        &mut (&mut app, &mut super::sequence::Test::new()),
+        "STOP",
+        5000,
+        &mut TextBuf::new(),
+    );
     assert!(!app.running);
 }
 
@@ -116,4 +120,128 @@ fn sustained_batches_cover_all_ids_once_and_stop_discards_backlog() {
         });
     }
     assert_eq!(disabled, 9);
+}
+
+use super::sequence::{Phase, Test};
+
+fn run_simulation(fail_speed: bool) {
+    let mut app = App::new(0, Bus::Can2);
+    torque::load_joints(&mut app, 0).unwrap();
+    let mut test = Test::new();
+    let mut sched = Schedule::new();
+    console::handle_line(&mut (&mut app, &mut test), "START", 0, &mut TextBuf::new());
+    let mut seen = [false; 9];
+    let mut prev = [false; 9];
+    for ms in 0..145_000u64 {
+        let now = ms * 1000;
+        if ms % 1000 == 0 {
+            test.ping(now);
+            app.touch_command(now);
+        }
+        for (i, &sent) in prev.iter().enumerate() {
+            if !sent {
+                continue;
+            }
+            let id = i as u8 + 1;
+            let vmax = app_model(i).info().default_v_max_rad_s;
+            let rpm = if fail_speed {
+                0.
+            } else {
+                app.slot(i).unwrap().target_rpm
+            };
+            let v = ((rpm * core::f32::consts::TAU / 60. / vmax + 1.) * 2047.5 + 0.5) as u16;
+            let state = if app.running { 0x10 } else { 0 };
+            let data = [
+                state | id,
+                128,
+                0,
+                (v >> 4) as u8,
+                (v << 4) as u8 | 8,
+                0,
+                24,
+                24,
+            ];
+            let master = 0x10 + u16::from(id);
+            assert!(app.receive(&Frame::from_array(master, data), now));
+            test.received(master);
+        }
+        test.tick(&mut app, &mut sched, now, 1000);
+        if test.phase == Phase::Idle {
+            assert!(!app.running);
+            let report = test.report.as_str().unwrap();
+            if fail_speed {
+                assert!(report.contains("speed_error id=1"), "{report}");
+            } else {
+                assert!(report.contains("stop=complete"), "{report}");
+                assert!(seen.iter().all(|v| *v));
+            }
+            return;
+        }
+        prev = [false; 9];
+        for offset in super::schedule::BATCH_OFFSETS_US {
+            sched.send_batch(&mut app, offset == 0, |f| {
+                let i = usize::from(f.id()) - 1;
+                assert!(!prev[i]);
+                prev[i] = true;
+                test.sent(f.id());
+                if matches!(test.phase, Phase::Scan(_) | Phase::Load(_)) {
+                    assert_eq!(&f.data()[4..], &[0, 0, 8, 0]);
+                }
+                true
+            });
+        }
+        for (i, &sent) in prev.iter().enumerate() {
+            match test.phase {
+                Phase::Scan(n) => assert_eq!(sent, i + 1 == n),
+                Phase::Load(n) => assert_eq!(sent, i < n),
+                Phase::Run(n) => {
+                    assert!(sent);
+                    let rpm = app.slot(i).unwrap().target_rpm;
+                    if i >= n {
+                        assert_eq!(rpm, 0.);
+                    } else if rpm == 10. {
+                        seen[n - 1] = true;
+                    }
+                }
+                _ => assert_eq!(app.slot(i).unwrap().target_rpm, 0.),
+            }
+        }
+    }
+    panic!("test did not stop");
+}
+
+#[test]
+fn full_sequence_and_tracking_failure() {
+    run_simulation(false);
+    run_simulation(true);
+}
+
+#[test]
+fn probe_loss_stop_and_heartbeat_cancel_before_enable() {
+    for cause in 0..3 {
+        let mut app = App::new(0, Bus::Can2);
+        torque::load_joints(&mut app, 0).unwrap();
+        let mut test = Test::new();
+        assert!(test.start(&app, 0));
+        assert!(!test.start(&app, 1));
+        let mut sched = Schedule::new();
+        test.tick(&mut app, &mut sched, 1, 1000);
+        if cause == 0 {
+            console::handle_line(&mut (&mut app, &mut test), "STOP", 2, &mut TextBuf::new());
+        }
+        test.tick(
+            &mut app,
+            &mut sched,
+            if cause == 1 { 3_100_000 } else { 11_000 },
+            1000,
+        );
+        assert_eq!(test.phase, Phase::Idle);
+        assert!(!app.running);
+        assert!(
+            test.report
+                .as_str()
+                .unwrap()
+                .contains(["operator", "heartbeat", "missing_reply"][cause])
+        );
+    }
 }
