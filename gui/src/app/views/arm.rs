@@ -80,7 +80,7 @@ impl GuiApp {
                 }
             });
         });
-        if self.arm.torque_profile {
+        if self.arm.torque_profile.is_some() {
             let running = self.arm.latest.as_ref().is_some_and(|s| s.running);
             let state = if !self.arm.fresh() {
                 "Telemetry stale"
@@ -187,12 +187,13 @@ impl GuiApp {
                                     ui.label(text(format!("0x{:02X}", can_id + 0x10)));
                                     ui.label(text(format_angle(angle)));
                                     let preset = match index {
+                                        0..=5 if self.arm.torque_profile == Some(2) => "8.0",
                                         0..=5 => "5.0",
                                         6 => "3.5",
                                         _ => "0.8",
                                     };
                                     ui.label(text(
-                                        if self.arm.torque_profile {
+                                        if self.arm.torque_profile.is_some() {
                                             preset
                                         } else {
                                             "--"

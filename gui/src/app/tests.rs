@@ -65,6 +65,12 @@ fn arm_start_requires_torque_identity_and_fresh_nine_motor_telemetry() {
     assert!(!app.arm.ready());
     app.handle_line("# arm MIT torque v1");
     assert!(app.arm.ready());
+    assert_eq!(app.arm.torque_profile, Some(1));
+    app.handle_line("# arm MIT torque v3");
+    assert!(!app.arm.ready());
+    app.handle_line("# arm MIT torque v2");
+    assert_eq!(app.arm.torque_profile, Some(2));
+    assert!(app.arm.ready());
     app.arm.latest.as_mut().unwrap().motors[8].age = 101;
     assert!(!app.arm.ready());
 }

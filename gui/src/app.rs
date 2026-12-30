@@ -69,7 +69,7 @@ impl ArmRates {
 
 struct ArmState {
     rates: ArmRates,
-    torque_profile: bool,
+    torque_profile: Option<u8>,
     latest: Option<Sample>,
     last_sample: Option<Instant>,
     position: Option<PositionSample>,
@@ -84,7 +84,7 @@ impl ArmState {
     }
 
     fn ready(&self) -> bool {
-        self.torque_profile
+        self.torque_profile.is_some()
             && self.fresh()
             && self.latest.as_ref().is_some_and(|s| {
                 s.bus == Bus::Can2
@@ -102,7 +102,7 @@ impl ArmState {
             position: None,
             last_position: None,
             rates: ArmRates::default(),
-            torque_profile: false,
+            torque_profile: None,
             history: ArmHistory::new(ARM_MODELS.len()),
         }
     }

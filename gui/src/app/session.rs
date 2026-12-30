@@ -179,8 +179,12 @@ impl GuiApp {
             }
             return;
         }
-        if line.trim() == "# arm MIT torque v1" {
-            self.arm.torque_profile = true;
+        if let Some(version) = line.trim().strip_prefix("# arm MIT torque v") {
+            self.arm.torque_profile = match version {
+                "1" => Some(1),
+                "2" => Some(2),
+                _ => None,
+            };
             return;
         }
         if line.starts_with("$R,pong,") {
